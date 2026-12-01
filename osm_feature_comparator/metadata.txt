@@ -14,6 +14,11 @@ about=Click OpenStreetMap features on the QGIS canvas (Overpass API) to compare 
     Requires internet access; uses the QGIS network/proxy settings.
 changelog=
     0.7.0
+    - Fast click: nearby features come from the OSM API /map call (~0.3 s) and the selection
+      list opens immediately; Overpass (often 30-60 s on public servers) runs in parallel and
+      adds enclosing areas / boundaries to the open list. Progress bar with Cancel; a new click
+      replaces the running search.
+    - Overpass: retries overpass-api.de with back-off on "502 at capacity" before mirrors.
     - Network: QgsNetworkAccessManager instead of urllib + QThread (honours QGIS proxy,
       cancellable, no more crash / stale results after cancelling); automatic fallback to
       Overpass mirrors on HTTP 429/5xx/timeout.

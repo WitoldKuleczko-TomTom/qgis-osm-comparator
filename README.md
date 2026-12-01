@@ -7,7 +7,11 @@ A QGIS plugin (QGIS 3.22+ and QGIS 4 / Qt6) for comparing OpenStreetMap feature 
 ## Features
 
 ### 🗺️ Click-to-select OSM features
-Click anywhere on the canvas to query OpenStreetMap at that location through the **Overpass API**, the same way as osm.org "Query Features":
+Each click starts **two lookups in parallel**:
+- **Fast (≈0.3 s):** the OSM API `map` call for a small box around the click. Distances to way *segments* and point-in-polygon tests are computed locally, so nearby nodes, roads, buildings and their relations appear almost instantly. If the small box is empty, it is retried with a 150 m box to catch long segments.
+- **Complete (background):** the **Overpass API**, the same query as osm.org "Query Features". Public servers often need 30–60 s. Its results (enclosing landuse, boundaries, …) are added to the already open list.
+
+A progress bar with **Cancel** is shown in the message bar, and a new click replaces the running search. The Overpass query uses two strategies:
 - `around:R` finds nearby tagged nodes, ways and relations by distance to their geometry, so a click mid-segment on a road works. **R follows the zoom**: 8 screen pixels, clamped to 2–50 m.
 - `is_in` + `pivot` finds enclosing areas: buildings, parks, landuse, administrative boundaries.
 
@@ -49,8 +53,9 @@ Press **🕓 History**, or select an already-compared element again. The full hi
 ### ⚡ Networking
 All requests go through `QgsNetworkAccessManager`:
 - they are asynchronous and cancellable;
+- an overloaded overpass-api.de ("502 at capacity") is retried with back-off before the mirrors (maps.mail.ru, kumi, private.coffee);
 - they use the **QGIS proxy/SSL settings**;
-- if an Overpass server is overloaded (HTTP 429/5xx or a timeout), the next mirror is tried automatically (overpass-api.de → overpass.kumi.systems → overpass.private.coffee).
+- on HTTP 429/5xx or a timeout the next attempt or mirror is tried automatically.
 
 ---
 
@@ -81,6 +86,7 @@ All requests go through `QgsNetworkAccessManager`:
 osm_feature_comparator/   plugin source (the only copy; version lives in metadata.txt)
   plugin.py               controller: tool lifecycle, requests, dialogs, highlights
   net.py                  async HTTP (QgsNetworkAccessManager, endpoint fallback, User-Agent)
+  osm_api_client.py       fast nearby lookup: OSM API /map + local distance tests (pure Python)
   overpass_client.py      Overpass query building / parsing / sorting (pure Python)
   osm_history_client.py   OSM API history URL / parsing (pure Python)
   compare.py              tag classification, statistics, CSV/TSV (pure Python)
@@ -90,6 +96,7 @@ osm_feature_comparator/   plugin source (the only copy; version lives in metadat
   *_dialog.py             selector, comparison, history dialogs
 tests/test_pure.py        unit tests, no QGIS needed
 tests/qgis_smoke.py       headless test inside QGIS (plugin lifecycle, dialogs, highlights, network)
+tests/qgis_e2e_click.py   live click timing (OSM API + Overpass) inside headless QGIS
 scripts/build_zip.ps1     builds the installable ZIP
 ```
 
@@ -107,7 +114,7 @@ Release: bump `version=` and `changelog=` in `metadata.txt`, commit, tag `vX.Y.Z
 
 | Version | Highlights |
 |---|---|
-| **0.7.0** | QGIS network stack and mirror fallback; real relation outlines; zoom-dependent radius; filter/copy/CSV; any-two-versions history; QGIS 4 / Qt6; many fixes (see `metadata.txt` changelog) |
+| **0.7.0** | Selection list in ~0.3 s (OSM API) with Overpass in the background; QGIS network stack and mirror fallback; real relation outlines; zoom-dependent radius; filter/copy/CSV; any-two-versions history; QGIS 4 / Qt6; many fixes (see `metadata.txt` changelog) |
 | 0.6.1.2 | Bounding-box fallback for relations; non-blocking selector |
 | 0.6.1.1 | Live preview in the selector dialog |
 | 0.6.1 | Canvas highlights (`QgsRubberBand`) |

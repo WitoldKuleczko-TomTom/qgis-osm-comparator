@@ -4,6 +4,8 @@ import urllib.parse
 
 from qgis.core import Qgis
 from qgis.PyQt.QtGui import QIcon
+from qgis.PyQt.QtWidgets import QProgressBar, QPushButton
+from qgis.gui import QgsMessageBar
 
 try:  # Qt6 (QGIS 4) moved QAction to QtGui
     from qgis.PyQt.QtGui import QAction
@@ -16,9 +18,11 @@ from .highlight import clear_rubber_bands, make_rubber_bands
 from .history_dialog import HistoryComparisonDialog
 from .map_tool import OSMClickTool
 from .net import HttpRequest
+from .osm_api_client import FALLBACK_HALF_SIZE_M, map_url, parse_map
 from .osm_history_client import history_url, parse_history
 from .overpass_client import (
-    OVERPASS_ENDPOINTS, build_query, build_relation_geometry_query, feature_key,
+    OVERPASS_ATTEMPT_TIMEOUT_MS, OVERPASS_ENDPOINTS, OVERPASS_RETRY_DELAY_MS,
+    build_query, build_relation_geometry_query, feature_key,
     get_feature_display_name, parse_response, sort_features,
 )
 from .ui_common import band_color, esc
@@ -28,9 +32,50 @@ _LEVEL_WARNING = getattr(Qgis, "MessageLevel", Qgis).Warning
 _LEVEL_CRITICAL = getattr(Qgis, "MessageLevel", Qgis).Critical
 
 
+FAST_TIMEOUT_MS = 15_000
+
+
 def _overpass_request(query):
     data = urllib.parse.urlencode({"data": query}).encode("utf-8")
-    return HttpRequest(OVERPASS_ENDPOINTS, post_data=data)
+    return HttpRequest(
+        OVERPASS_ENDPOINTS, post_data=data,
+        timeout_ms=OVERPASS_ATTEMPT_TIMEOUT_MS, retry_delay_ms=OVERPASS_RETRY_DELAY_MS,
+    )
+
+
+class _ClickSearch:
+    """State of one map click: fast OSM API lookup + slow Overpass query."""
+
+    def __init__(self, click, number):
+        self.click = click
+        self.number = number
+        self.found = {}          # feature_key -> feature dict (merged from both sources)
+        self.fast = None         # HttpRequest (OSM API /map)
+        self.slow = None         # HttpRequest (Overpass)
+        self.fast_half = None    # box half-size used by the current fast attempt
+        self.fast_done = False
+        self.slow_done = False
+        self.slow_error = ""
+
+    @property
+    def done(self):
+        return self.fast_done and self.slow_done
+
+    def merge(self, features, prefer_new):
+        for f in features:
+            k = feature_key(f)
+            old = self.found.get(k)
+            if old is None:
+                self.found[k] = f
+            else:  # keep keys from both (e.g. OSM API members + Overpass bounds)
+                self.found[k] = {**old, **f} if prefer_new else {**f, **old}
+
+    def cancel(self):
+        for req in (self.fast, self.slow):
+            if req is not None:
+                req.cancel()
+                req.deleteLater()
+        self.fast = self.slow = None
 
 
 class OSMFeatureComparator:
@@ -45,7 +90,9 @@ class OSMFeatureComparator:
         self.action = None
 
         self._features = []         # confirmed OSM feature dicts (comparison columns)
-        self._request = None        # in-flight Overpass / history HttpRequest
+        self._request = None        # in-flight history HttpRequest
+        self._search = None         # _ClickSearch of the current click
+        self._progress_item = None  # message-bar item with a busy indicator
         self._geom_requests = []    # lazy relation-outline requests
         self._rubber_bands = {}     # feature_key → [QgsRubberBand] (persistent)
         self._preview_rbs = []      # selector-dialog preview
@@ -128,6 +175,7 @@ class OSMFeatureComparator:
             self.action.setChecked(state)
 
     def _cancel_requests(self):
+        self._cancel_search()
         if self._request is not None:
             self._request.cancel()
             self._request.deleteLater()
@@ -152,69 +200,167 @@ class OSMFeatureComparator:
         except RuntimeError:  # already deleted (WA_DeleteOnClose)
             pass
 
-    # ── Canvas click → Overpass ──────────────────────────────────────────────
+    # ── Canvas click → OSM API (fast) + Overpass (slow), in parallel ────────
 
     def _on_canvas_clicked(self, click):
-        if self._request is not None:
-            self._push_info("Still loading the previous click… please wait.")
-            return
-        self._close_selector()  # a new click replaces an open selection list
+        # a new click replaces any running search and an open selection list
+        self._cancel_search()
+        self._close_selector()
 
-        click_number = len(self._features) + 1
+        search = _ClickSearch(click, len(self._features) + 1)
+        self._search = search
         self._last_bbox = click.get("bbox")
-        self._push_info(
-            f"Fetching OSM data for <b>Feature {click_number}</b> "
+        self._show_progress(
+            f"Searching OSM for <b>Feature {search.number}</b> "
             f"({click['lat']:.5f}, {click['lon']:.5f}, radius {click['radius']:.0f} m)…"
         )
+        self._start_fast(search)
         req = _overpass_request(build_query(click["lat"], click["lon"], click["radius"]))
-        req.succeeded.connect(lambda body: self._on_features_loaded(req, body, click_number, click))
-        req.failed.connect(lambda msg: self._on_fetch_error(req, msg))
-        self._request = req.start()
+        req.succeeded.connect(lambda body: self._on_slow_loaded(search, body))
+        req.failed.connect(lambda msg: self._on_slow_failed(search, msg))
+        search.slow = req.start()
 
-    def _finish_request(self, req):
-        """True if *req* is the current request (and clears it)."""
-        if req is not self._request:
-            return False
-        self._request = None
-        req.deleteLater()
-        return True
+    def _start_fast(self, search, half_size=None):
+        c = search.click
+        search.fast_half = half_size
+        req = HttpRequest([map_url(c["lat"], c["lon"], c["radius"], half_size)],
+                          timeout_ms=FAST_TIMEOUT_MS)
+        req.succeeded.connect(lambda body: self._on_fast_loaded(search, req, body))
+        req.failed.connect(lambda _msg: self._on_fast_done(search))
+        search.fast = req.start()
 
-    def _on_fetch_error(self, req, message):
-        if self._finish_request(req):
-            self._push_error(f"Overpass API error: {esc(message)}")
+    def _on_fast_loaded(self, search, req, body):
+        if search is not self._search:
+            return
+        c = search.click
+        try:
+            features = parse_map(body, c["lat"], c["lon"], c["radius"])
+        except (ValueError, KeyError, TypeError):
+            features = []
+        if not features and search.fast_half is None:
+            # nothing in the small box: long segments may have vertices further away
+            req.deleteLater()
+            self._start_fast(search, FALLBACK_HALF_SIZE_M)
+            return
+        search.merge(features, prefer_new=False)
+        self._on_fast_done(search)
 
-    def _on_features_loaded(self, req, body, click_number, click):
-        if not self._finish_request(req):
+    def _on_fast_done(self, search):
+        if search is not self._search:
+            return
+        search.fast_done = True
+        self._update_search(search)
+
+    def _on_slow_loaded(self, search, body):
+        if search is not self._search:
             return
         try:
-            features = sort_features(parse_response(body))
+            search.merge(parse_response(body), prefer_new=True)
         except (ValueError, RuntimeError) as exc:
-            self._push_error(f"Could not read the Overpass response: {esc(exc)}")
+            search.slow_error = str(exc)
+        search.slow_done = True
+        self._update_search(search)
+
+    def _on_slow_failed(self, search, message):
+        if search is not self._search:
             return
-        if not features:
-            self._push_warning(
-                f"No tagged OSM features found within {click['radius']:.0f} m of this point. "
-                "Zoom in or click closer to a feature."
+        search.slow_done = True
+        search.slow_error = message
+        self._update_search(search)
+
+    @staticmethod
+    def _search_status(search):
+        if search.slow_error:
+            return (f"⚠ Overpass unavailable ({search.slow_error}) — showing nearby "
+                    "features from the OSM API only (no enclosing areas / boundaries).")
+        return "✓ Search complete."
+
+    def _update_search(self, search):
+        features = sort_features(list(search.found.values()))
+        radius = search.click["radius"]
+
+        if self._selector_dialog is not None:
+            self._selector_dialog.set_features(
+                features, loading=not search.slow_done, status=self._search_status(search)
             )
+        elif features:
+            if search.done and len(features) == 1:
+                self._end_search()
+                self._handle_selected_feature(features[0])
+                return
+            self._clear_progress()
+            self._show_feature_selector(features, search.number, radius,
+                                        loading=not search.slow_done)
+            if search.slow_done:
+                self._selector_dialog.set_features(features, loading=False,
+                                                   status=self._search_status(search))
+        elif search.done:
+            self._end_search()
+            if search.slow_error:
+                self._push_error(
+                    "No nearby features found and Overpass is unavailable: "
+                    f"{esc(search.slow_error)}"
+                )
+            else:
+                self._push_warning(
+                    f"No tagged OSM features found within {radius:.0f} m of this point. "
+                    "Zoom in or click closer to a feature."
+                )
             return
-        if len(features) == 1:
-            self._handle_selected_feature(features[0])
-        else:
-            self._show_feature_selector(features, click_number, click["radius"])
+
+        if search.done:
+            self._end_search()
+
+    def _end_search(self):
+        """Stop the current search (results stay in an open selector, if any)."""
+        if self._search is not None:
+            self._search.cancel()  # also releases finished request objects
+        self._search = None
+        self._clear_progress()
+
+    def _cancel_search(self):
+        self._end_search()
+
+    # ── Progress indicator ───────────────────────────────────────────────────
+
+    def _show_progress(self, text):
+        self._clear_progress()
+        item = QgsMessageBar.createMessage(self.PLUGIN_NAME, text)
+        busy = QProgressBar()
+        busy.setRange(0, 0)
+        busy.setMaximumWidth(120)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self._cancel_search)
+        item.layout().addWidget(busy)
+        item.layout().addWidget(cancel)
+        self.iface.messageBar().pushWidget(item, _LEVEL_INFO)
+        self._progress_item = item
+
+    def _clear_progress(self):
+        item, self._progress_item = self._progress_item, None
+        if item is not None:
+            try:
+                self.iface.messageBar().popWidget(item)
+            except RuntimeError:
+                pass
 
     # ── Feature selector (non-modal) ─────────────────────────────────────────
 
-    def _show_feature_selector(self, features, click_number, radius):
+    def _show_feature_selector(self, features, click_number, radius, loading=False):
         dlg = FeatureSelectorDialog(
-            features, click_number=click_number, radius_m=radius,
+            features, click_number=click_number, radius_m=radius, loading=loading,
             parent=self.iface.mainWindow(),
         )
         dlg.preview_changed.connect(self._on_preview_changed)
         dlg.chosen.connect(self._on_selector_chosen)
-        dlg.rejected.connect(self._close_selector)
+        dlg.rejected.connect(self._on_selector_rejected)
         self._selector_dialog = dlg
         dlg.show()
         dlg.raise_()
+
+    def _on_selector_rejected(self):
+        self._cancel_search()
+        self._close_selector()
 
     def _on_preview_changed(self, feature):
         clear_rubber_bands(self.canvas, self._preview_rbs)
@@ -224,6 +370,7 @@ class OSMFeatureComparator:
             )
 
     def _on_selector_chosen(self, feature):
+        self._cancel_search()  # the user decided - no need to wait for Overpass
         self._close_selector()
         self._handle_selected_feature(feature)
 
@@ -285,6 +432,14 @@ class OSMFeatureComparator:
         req.failed.connect(lambda msg: self._on_history_fetch_error(req, msg))
         self._request = req.start()
 
+    def _finish_request(self, req):
+        """True if *req* is the current history request (and clears it)."""
+        if req is not self._request:
+            return False
+        self._request = None
+        req.deleteLater()
+        return True
+
     def _cancel_main_request(self):
         if self._request is not None:
             self._request.cancel()
@@ -327,7 +482,9 @@ class OSMFeatureComparator:
         key = feature_key(feature)
         clear_rubber_bands(self.canvas, self._rubber_bands.get(key, []))
         self._rubber_bands[key] = make_rubber_bands(self.canvas, feature, band_color(index))
-        if feature.get("type") == "relation" and not feature.get("members"):
+        if feature.get("type") == "relation" and (
+            not feature.get("members") or feature.get("_partial_members")
+        ):
             self._fetch_relation_outline(feature)
 
     def _fetch_relation_outline(self, feature):
@@ -343,6 +500,7 @@ class OSMFeatureComparator:
             if not elements or not elements[0].get("members"):
                 return
             feature["members"] = elements[0]["members"]
+            feature.pop("_partial_members", None)
             if any(f is feature for f in self._features):
                 self._add_rubber_band(feature, self._features.index(feature))
 

@@ -149,5 +149,44 @@ class HistoryClientTests(unittest.TestCase):
         self.assertEqual(lbl, "v3 · 2024-01-02 · by u · cs#9 (deleted)")
 
 
+class OsmApiClientTests(unittest.TestCase):
+    FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+    def _load(self, name):
+        with open(os.path.join(self.FIX, name), "rb") as fh:
+            return fh.read()
+
+    def test_geometry_helpers(self):
+        from osm_feature_comparator.osm_api_client import contains_origin, polyline_distance
+        # segment passing 5 m from the origin, both vertices 100 m away
+        self.assertAlmostEqual(polyline_distance([(-100, 5), (100, 5)]), 5.0)
+        self.assertTrue(contains_origin([(-1, -1), (1, -1), (1, 1), (-1, 1)]))
+        self.assertFalse(contains_origin([(1, 1), (2, 1), (2, 2), (1, 2)]))
+
+    def test_map_url_box(self):
+        from osm_feature_comparator.osm_api_client import bbox_half_size, map_url
+        self.assertEqual(bbox_half_size(2), 40.0)
+        self.assertEqual(bbox_half_size(100), 150.0)
+        url = map_url(52.0, 21.0, 10, 150.0)
+        w, s, e, n = (float(x) for x in url.split("bbox=")[1].split(","))
+        self.assertAlmostEqual((n - s) * 110540 / 2, 150, delta=1)
+        self.assertNotIn("e-", url)
+
+    def test_long_segment_found_with_big_box(self):
+        from osm_feature_comparator.osm_api_client import parse_map
+        feats = parse_map(self._load("map_droga_150m.json"), 51.96900898, 20.13627291, 10)
+        self.assertIn(("way", 1305885201), [(f["type"], f["id"]) for f in feats])
+
+    def test_city_nodes_and_ways(self):
+        from osm_feature_comparator.osm_api_client import parse_map
+        feats = parse_map(self._load("map_warszawa_pkin.json"), 52.2318, 21.0060, 10)
+        types = {f["type"] for f in feats}
+        self.assertTrue({"node", "way"} <= types, types)
+        for f in feats:
+            if f["type"] == "way":
+                self.assertGreaterEqual(len(f["geometry"]), 2)
+                self.assertIn("bounds", f)
+
+
 if __name__ == "__main__":
     unittest.main()

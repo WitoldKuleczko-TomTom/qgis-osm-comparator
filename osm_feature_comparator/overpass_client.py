@@ -19,12 +19,21 @@ Network I/O lives in ``net.py`` (QgsNetworkAccessManager — honours QGIS proxy)
 import json
 import math
 
-# Tried in order; the next one is used on HTTP 429/5xx, timeout or network error.
+_MAIN = "https://overpass-api.de/api/interpreter"
+# Attempts in order (HTTP 429/5xx, timeout or network error → next one, with
+# back-off). The main server's "502 at capacity" usually clears within seconds,
+# so it is retried before the mirrors; maps.mail.ru answers from networks where
+# kumi.systems / private.coffee hang.
 OVERPASS_ENDPOINTS = [
-    "https://overpass-api.de/api/interpreter",
+    _MAIN,
+    _MAIN,
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    _MAIN,
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 ]
+OVERPASS_ATTEMPT_TIMEOUT_MS = 45_000
+OVERPASS_RETRY_DELAY_MS = 2_000
 
 DEFAULT_RADIUS_M = 10
 MIN_RADIUS_M = 2

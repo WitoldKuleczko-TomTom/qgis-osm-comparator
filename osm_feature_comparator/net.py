@@ -50,9 +50,17 @@ class HttpRequest(QObject):
     succeeded = pyqtSignal(object)  # raw response body (bytes)
     failed = pyqtSignal(str)
 
-    def __init__(self, urls, post_data=None, timeout_ms=DEFAULT_TIMEOUT_MS, parent=None):
+    def __init__(self, urls, post_data=None, timeout_ms=DEFAULT_TIMEOUT_MS,
+                 retry_delay_ms=0, parent=None):
+        """*urls* are tried in order (a URL may repeat = retry the same server).
+
+        *retry_delay_ms*: back-off before attempt n (n ≥ 1) is n × this value
+        (capped at 8 s) — gives an overloaded server time to free a slot.
+        """
         super().__init__(parent)
         self._urls = list(urls)
+        self._retry_delay_ms = retry_delay_ms
+        self._attempt = 0
         self._post_data = post_data
         self._timeout_ms = timeout_ms
         self._reply = None
@@ -63,6 +71,9 @@ class HttpRequest(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.timeout.connect(self._try_next)
 
     # ── Public API ───────────────────────────────────────────────────────────
 
@@ -73,11 +84,12 @@ class HttpRequest(QObject):
     def cancel(self):
         self._cancelled = True
         self._timer.stop()
+        self._retry_timer.stop()
         self._drop_reply(abort=True)
 
     @property
     def active(self):
-        return not self._cancelled and self._reply is not None
+        return not self._cancelled and (self._reply is not None or self._retry_timer.isActive())
 
     # ── Internals ────────────────────────────────────────────────────────────
 
@@ -88,6 +100,7 @@ class HttpRequest(QObject):
             self.failed.emit("; ".join(self._errors) or "request failed")
             return
         url = self._urls.pop(0)
+        self._attempt += 1
         req = QNetworkRequest(QUrl(url))
         req.setHeader(_HDR_USER_AGENT, USER_AGENT)
         nam = QgsNetworkAccessManager.instance()
@@ -132,7 +145,11 @@ class HttpRequest(QObject):
 
         retryable = self._timed_out or status in _RETRY_STATUSES or status == 0
         if retryable and self._urls:
-            self._try_next()
+            delay = min(8000, self._retry_delay_ms * self._attempt)
+            if delay > 0:
+                self._retry_timer.start(delay)
+            else:
+                self._try_next()
         else:
             self.failed.emit("; ".join(self._errors))
 
