@@ -1,127 +1,120 @@
 # OSM Feature Comparator — QGIS Plugin
 
-A QGIS 3.x plugin for comparing OpenStreetMap feature attributes by clicking directly on the map canvas.
+A QGIS plugin (QGIS 3.22+ and QGIS 4 / Qt6) for comparing OpenStreetMap feature tags by clicking directly on the map canvas.
 
 ---
 
 ## Features
 
 ### 🗺️ Click-to-select OSM features
-Click anywhere on the canvas to query OpenStreetMap data at that location. The plugin uses the **Overpass API** with two complementary strategies:
-- `around:10` — finds nearby roads, nodes and relations by measuring distance from geometry segments (not just nodes), so clicking in the middle of a road segment always works
-- `is_in` + `pivot` — finds enclosing areas such as buildings, parks, forests, landuse zones and administrative boundaries
+Click anywhere on the canvas to query OpenStreetMap at that location through the **Overpass API**, the same way as osm.org "Query Features":
+- `around:R` finds nearby tagged nodes, ways and relations by distance to their geometry, so a click mid-segment on a road works. **R follows the zoom**: 8 screen pixels, clamped to 2–50 m.
+- `is_in` + `pivot` finds enclosing areas: buildings, parks, landuse, administrative boundaries.
 
-If multiple features are found at a click location, a **non-blocking selection dialog** opens — the canvas stays fully interactive (pan, zoom) while you browse the list.
+Results are **sorted most specific first** (nodes → lines → small areas → large areas → admin boundaries by level). If there are several, a **non-blocking selection dialog** opens: the canvas stays interactive, each list item is **previewed live** on the canvas, and clicking the map again starts a new search.
 
 ### 🔦 Canvas highlighting
-Every feature is highlighted on the canvas with a colour-coded rubber band as soon as it is selected. The colour matches the corresponding column header in the comparison table. While browsing the selection dialog, each list item is **previewed live** on the canvas so you can visually identify it before confirming.
+Every selected feature is highlighted with a rubber band in the colour of its table column.
 
-| Feature type | Highlight style |
+| Feature type | Highlight |
 |---|---|
-| Node | Circle icon |
-| Way (open) | 3 px coloured line |
-| Way (closed / polygon) | Semi-transparent fill + coloured border |
-| Relation | Each member way drawn individually; bounding box as fallback |
+| Node | Circle |
+| Way | Line; polygon only for closed *area* features (building, landuse, `area=yes`…). Roundabouts stay lines |
+| Relation | Bounding box immediately, then the real outline (clipped to the view) loaded in the background |
 
-Highlights are cleared when starting a new comparison or deactivating the plugin.
+Highlights follow a change of project CRS and are removed when the plugin is closed or a new comparison starts.
 
 ### 📊 Multi-feature comparison table
-Compare **N features side-by-side** in a colour-coded tag table:
+Compare **N features side-by-side**:
 
 | Colour | Meaning |
 |---|---|
-| 🟢 Green | Identical value across all compared features |
-| 🟡 Yellow | Key present in multiple features but values differ |
+| 🟢 Green | Identical value (wherever the key is present) |
+| 🟡 Yellow | Values differ |
 | Feature colour | Key unique to one feature |
 | ⬜ Light grey | Key absent in this feature |
 
-Use the **➕ Add feature** button to keep adding columns without resetting the comparison.
+Toolbar above the table: **text filter**, **Show differences only**, **Copy** (tab-separated, pastes into Excel) and **Export CSV…** (UTF-8). Each feature header links to osm.org and has a **🕓 History** button. Use **➕ Add feature** to add more columns.
 
-### 🕓 Version history comparison
-Select the **same OSM element twice** to trigger a version history comparison. The plugin fetches the full edit history from the OSM REST API and displays the two most recent versions side-by-side:
+### 🕓 Version history
+Press **🕓 History**, or select an already-compared element again. The full history is loaded from the OSM REST API. **Pick any two versions** (default: latest and previous). Each version links to its changeset on osm.org.
 
 | Colour | Meaning |
 |---|---|
-| 🟢 Green | Tag unchanged between versions |
-| 🟡 Yellow | Tag value changed |
-| 🔴 Pink | Tag added in the current version |
-| 🔵 Blue | Tag removed in the current version |
+| 🟢 Green | Unchanged |
+| 🟡 Yellow | Value changed |
+| 🔴 Pink | Added in the newer version |
+| 🔵 Blue | Removed in the newer version |
 
-Each column header shows: `v{N} · YYYY-MM-DD · by {user} · cs#{changeset}`
-
-### ⚡ Non-blocking async requests
-All HTTP requests run in a background `QThread` — QGIS never freezes while waiting for Overpass or OSM API responses.
-
----
-
-## What's new in v0.6.1.1
-
-**Live canvas preview in the feature selection dialog.**
-
-When multiple OSM features are found at a click location, the selection dialog now highlights each list item on the canvas as you move through it — so you can see exactly which road, building or boundary you are about to select before pressing OK.
-
-**What's new in v0.6.1** (base for this release):
-- All selected features are highlighted on the canvas with `QgsRubberBand` after confirmation.
-- Overpass query changed from `out tags` to `out geom tags` to retrieve geometry.
-- Rubber-band colours match the comparison table column headers.
-
-**What's new in v0.5.0:**
-- Versioning scheme changed to SemVer (`0.5.0`).
-- Author set to Witold Kuleczko.
-- Fix: closing the history dialog now fully deactivates the plugin (v5 behaviour preserved).
+### ⚡ Networking
+All requests go through `QgsNetworkAccessManager`:
+- they are asynchronous and cancellable;
+- they use the **QGIS proxy/SSL settings**;
+- if an Overpass server is overloaded (HTTP 429/5xx or a timeout), the next mirror is tried automatically (overpass-api.de → overpass.kumi.systems → overpass.private.coffee).
 
 ---
 
 ## Installation
 
-1. Download `osm_feature_comparator_v0_6_1_1.zip`
-2. In QGIS: **Plugins → Manage and Install Plugins → Install from ZIP**
-3. Select the downloaded `.zip` file
-4. The plugin appears in the **Web** menu and toolbar
-
----
+1. Build the ZIP (or download it from a GitHub release):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\build_zip.ps1
+   ```
+   This produces `build\osm_feature_comparator-<version>.zip`.
+2. **Upgrading from ≤ 0.6.x:** older versions were installed as separate plugins named `osm_feature_comparator_v…`. Uninstall them first in **Plugins → Manage and Install Plugins → Installed**.
+3. Go to **Plugins → Manage and Install Plugins → Install from ZIP** and select the ZIP.
+4. The plugin appears in the **Web** menu and on the toolbar.
 
 ## How to use
 
-1. Click the **OSM Feature Comparator** toolbar button to activate
-2. Click on the map → if multiple features found, a dialog opens:
-   - Browse the list — each item is highlighted live on the canvas
-   - Confirm with **OK** or double-click
-3. Click on another location → select a second feature → comparison table opens
-4. Use **➕ Add feature** to add more columns to the comparison
-5. Use **🔄 New comparison** to reset and start over
-6. Click the **same element again** to view its version history
-7. Press **Close** on any dialog to fully deactivate the plugin
+1. Click the **OSM Feature Comparator** toolbar button.
+2. Click on the map. If several features are found, browse the list (live preview) and confirm with **OK** or a double-click.
+3. Click a second feature. The comparison table opens.
+4. Optional: **➕ Add feature**, **🔄 New comparison**, or **🕓 History**.
+5. **Close**, or switching to another map tool, turns the plugin off and clears the highlights.
 
 ---
+
+## Development
+
+```
+osm_feature_comparator/   plugin source (the only copy; version lives in metadata.txt)
+  plugin.py               controller: tool lifecycle, requests, dialogs, highlights
+  net.py                  async HTTP (QgsNetworkAccessManager, endpoint fallback, User-Agent)
+  overpass_client.py      Overpass query building / parsing / sorting (pure Python)
+  osm_history_client.py   OSM API history URL / parsing (pure Python)
+  compare.py              tag classification, statistics, CSV/TSV (pure Python)
+  highlight.py            rubber bands (QgsGeometry + setToGeometry)
+  map_tool.py             click tool (left click only, zoom-dependent radius)
+  ui_common.py            colours, legend, filterable/exportable TagTable
+  *_dialog.py             selector, comparison, history dialogs
+tests/test_pure.py        unit tests, no QGIS needed
+tests/qgis_smoke.py       headless test inside QGIS (plugin lifecycle, dialogs, highlights, network)
+scripts/build_zip.ps1     builds the installable ZIP
+```
+
+Run the tests:
+```powershell
+python -m unittest discover -s tests
+```
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"; & "C:\Program Files\QGIS 4.2.3\bin\python-qgis.bat" tests\qgis_smoke.py --network
+```
+
+Release: bump `version=` and `changelog=` in `metadata.txt`, commit, tag `vX.Y.Z`, build the ZIP, and attach it to a GitHub release. ZIPs are not committed.
 
 ## Version history
 
-| Version | Highlights | Notes |
-|---|---|---|
-| v1 | — | OSM API /map; does not detect roads clicked mid-segment |
-| v2 | — | Overpass `around`; correct road detection |
-| v3 | — | + `is_in`; matches OSM.org Query Features (PL) |
-| v3_eng | — | English version of v3 |
-| v4 | — | Multi-feature comparison + version history |
-| v0.5.0 | — | SemVer; fix: Close on history dialog fully deactivates plugin |
-| v0.6.1 | 🔦 Canvas highlights | `QgsRubberBand` after feature confirmation; `out geom tags` |
-| **v0.6.1.1** | 🔦 Live preview | **Current** — preview in selector dialog; `highlight.py` shared module |
-
----
-
-## Technical notes
-
-- **Overpass query:** `out geom tags` — returns geometry (coordinates) alongside tags
-- **Overpass radius:** 10 m (`DEFAULT_RADIUS_M` in `overpass_client.py`)
-- **Rubber-band ownership:** all `QgsRubberBand` objects are owned by the plugin, never by dialogs — prevents orphaned canvas items on dialog garbage-collection
-- **Non-blocking selector:** `QDialog.show()` + signals instead of `exec_()` keeps the canvas interactive during feature selection
-- **Qt sorting bug:** `QTableWidget.setSortingEnabled(True)` must be called *after* all rows are populated
-- **History API:** `GET https://api.openstreetmap.org/api/0.6/{type}/{id}/history.json`
-
----
+| Version | Highlights |
+|---|---|
+| **0.7.0** | QGIS network stack and mirror fallback; real relation outlines; zoom-dependent radius; filter/copy/CSV; any-two-versions history; QGIS 4 / Qt6; many fixes (see `metadata.txt` changelog) |
+| 0.6.1.2 | Bounding-box fallback for relations; non-blocking selector |
+| 0.6.1.1 | Live preview in the selector dialog |
+| 0.6.1 | Canvas highlights (`QgsRubberBand`) |
+| 0.5.0 | SemVer; Close on the history dialog fully deactivates the plugin |
+| v1–v4 | OSM API → Overpass `around` → `is_in` → multi-feature + history |
 
 ## Requirements
 
-- QGIS 3.0 or newer
-- Internet access (Overpass API + OSM REST API)
+- QGIS 3.22 or newer (QGIS 4.x supported)
+- Internet access (Overpass API and OSM REST API)

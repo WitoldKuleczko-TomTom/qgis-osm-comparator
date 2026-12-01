@@ -1,0 +1,42 @@
+[general]
+name=OSM Feature Comparator
+qgisMinimumVersion=3.22
+qgisMaximumVersion=4.99
+supportsQt6=True
+description=Compare tags of multiple OpenStreetMap features side-by-side and compare versions of an element
+version=0.7.0
+author=Witold Kuleczko
+email=
+about=Click OpenStreetMap features on the QGIS canvas (Overpass API) to compare their tags
+    in a colour-coded multi-column table with filtering, clipboard copy and CSV export.
+    Selecting an element again (or pressing "History") compares any two of its versions
+    (OSM REST API). Selected features are highlighted on the canvas.
+    Requires internet access; uses the QGIS network/proxy settings.
+changelog=
+    0.7.0
+    - Network: QgsNetworkAccessManager instead of urllib + QThread (honours QGIS proxy,
+      cancellable, no more crash / stale results after cancelling); automatic fallback to
+      Overpass mirrors on HTTP 429/5xx/timeout.
+    - Relations: real outline is now drawn (previous versions received no member geometry),
+      clipped to the view and loaded only after selection; bounding box is shown meanwhile.
+    - Search radius depends on zoom (8 px, 2–50 m); results sorted most specific first.
+    - Comparison / history tables: "Show differences only", text filter, Copy, Export CSV.
+    - History: choose any two versions, changeset and osm.org links; "History" button per feature.
+    - Fixes: highlights left on the canvas after Close / history; leaked dialogs; right-click
+      and drag triggered queries; HTML in tag values broke labels; closed highways drawn as polygons;
+      highlights misplaced after a CRS change.
+    - QGIS 4 / Qt6 support. Plugin name no longer contains the version.
+    0.6.1.2
+    - Bounding-box fallback for relations; non-blocking feature selector.
+    0.6.1.1
+    - Live preview in the feature selector.
+    0.6.1
+    - Canvas highlighting of selected features.
+tracker=https://github.com/WitoldKuleczko-TomTom/qgis-osm-comparator/issues
+repository=https://github.com/WitoldKuleczko-TomTom/qgis-osm-comparator
+homepage=https://github.com/WitoldKuleczko-TomTom/qgis-osm-comparator
+tags=openstreetmap, osm, comparison, attributes, history, overpass
+category=Web
+icon=resources/icon.svg
+experimental=False
+deprecated=False

@@ -1,0 +1,153 @@
+# -*- coding: utf-8 -*-
+"""Unit tests for the QGIS-free modules. Run: python -m unittest discover tests"""
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from osm_feature_comparator import compare as C  # noqa: E402
+from osm_feature_comparator import osm_history_client as H  # noqa: E402
+from osm_feature_comparator import overpass_client as O  # noqa: E402
+
+
+class QueryTests(unittest.TestCase):
+    def test_no_scientific_notation(self):
+        q = O.build_query(0.00001, -0.00002, 10)
+        self.assertNotIn("e-", q)
+        self.assertIn("0.0000100", q)
+        self.assertIn("-0.0000200", q)
+
+    def test_server_side_tag_filter_and_outputs(self):
+        q = O.build_query(52.1, 21.0, 7.5)
+        self.assertIn("(around:7.5,52.1000000,21.0000000)(if:count_tags()>0)", q)
+        self.assertIn(".nw out tags geom;", q)
+        self.assertIn(".rel out tags bb;", q)
+
+    def test_relation_geometry_query_bbox(self):
+        q = O.build_relation_geometry_query(123, (52.0, 20.0, 53.0, 21.0))
+        self.assertIn("relation(123);", q)
+        self.assertIn("out body geom(52.0000000,20.0000000,53.0000000,21.0000000);", q)
+        self.assertIn("out body geom;", O.build_relation_geometry_query(5, None))
+
+    def test_normalize_bbox(self):
+        self.assertEqual(O.normalize_bbox((-100, -200, 100, 200)), (-90.0, -180.0, 90.0, 180.0))
+        self.assertIsNone(O.normalize_bbox((1, 1, 1, 2)))
+        self.assertIsNone(O.normalize_bbox(None))
+
+    def test_radius(self):
+        self.assertEqual(O.clamp_radius(0.1), O.MIN_RADIUS_M)
+        self.assertEqual(O.clamp_radius(500), O.MAX_RADIUS_M)
+        self.assertAlmostEqual(O.haversine_m(52, 21, 52, 21.001), 68.5, delta=0.5)
+
+
+class ParseTests(unittest.TestCase):
+    def test_parse_filters_untagged(self):
+        body = json.dumps({"elements": [
+            {"type": "node", "id": 1, "lat": 1, "lon": 2},
+            {"type": "node", "id": 2, "lat": 1, "lon": 2, "tags": {"shop": "x"}},
+        ]}).encode()
+        self.assertEqual([e["id"] for e in O.parse_response(body)], [2])
+
+    def test_runtime_error_raised(self):
+        body = json.dumps({"elements": [], "remark": "runtime error: Query timed out"})
+        with self.assertRaises(RuntimeError):
+            O.parse_response(body)
+
+    def test_split_geometry_on_nulls(self):
+        pts = [{"lat": 0, "lon": 0}, {"lat": 1, "lon": 1}, None,
+               {"lat": 2, "lon": 2}, None, {"lat": 3, "lon": 3}, {"lat": 4, "lon": 4}]
+        self.assertEqual(O.split_geometry(pts), [[(0, 0), (1, 1)], [(3, 3), (4, 4)]])
+
+
+class AreaAndSortTests(unittest.TestCase):
+    def _sq(self, size=1.0):
+        return [{"lat": 0, "lon": 0}, {"lat": 0, "lon": size}, {"lat": size, "lon": size},
+                {"lat": size, "lon": 0}, {"lat": 0, "lon": 0}]
+
+    def test_is_area(self):
+        self.assertTrue(O.is_area({"building": "yes"}, True))
+        self.assertFalse(O.is_area({"building": "yes"}, False))
+        self.assertFalse(O.is_area({"highway": "primary", "junction": "roundabout"}, True))
+        self.assertTrue(O.is_area({"highway": "pedestrian", "area": "yes"}, True))
+        self.assertFalse(O.is_area({"natural": "coastline"}, True))
+        self.assertTrue(O.is_area({"natural": "wood"}, True))
+
+    def test_closed_way_requires_complete_geometry(self):
+        self.assertTrue(O.is_closed_way({"geometry": self._sq()}))
+        clipped = self._sq()
+        clipped[2] = None
+        self.assertFalse(O.is_closed_way({"geometry": clipped}))
+
+    def test_sort_most_specific_first(self):
+        feats = [
+            {"type": "relation", "id": 1, "tags": {"boundary": "administrative", "admin_level": "2"},
+             "bounds": {"minlat": 0, "minlon": 0, "maxlat": 10, "maxlon": 10}},
+            {"type": "way", "id": 2, "tags": {"landuse": "forest"}, "geometry": self._sq(0.5)},
+            {"type": "way", "id": 3, "tags": {"building": "yes"}, "geometry": self._sq(0.001)},
+            {"type": "relation", "id": 4, "tags": {"boundary": "administrative", "admin_level": "8"},
+             "bounds": {"minlat": 0, "minlon": 0, "maxlat": 1, "maxlon": 1}},
+            {"type": "way", "id": 5, "tags": {"highway": "residential"},
+             "geometry": [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 0.001}]},
+            {"type": "node", "id": 6, "tags": {"shop": "bakery"}, "lat": 0, "lon": 0},
+        ]
+        self.assertEqual([f["id"] for f in O.sort_features(feats)], [6, 5, 3, 2, 4, 1])
+
+    def test_display_name(self):
+        self.assertEqual(
+            O.get_feature_display_name({"type": "way", "id": 7, "tags": {"highway": "primary"}}),
+            "Way #7 — primary",
+        )
+        self.assertEqual(O.get_feature_display_name({"type": "node", "id": 1}), "Node #1")
+
+
+class CompareTests(unittest.TestCase):
+    def test_classify_three_features(self):
+        rows = {r["key"]: r for r in C.classify_feature_tags([
+            {"a": "1", "b": "x", "c": "1", "u": "q"},
+            {"a": "1", "b": "y", "c": "1"},
+            {"a": "1", "b": "x"},
+        ])}
+        self.assertEqual(rows["a"]["status"], C.MATCH)
+        self.assertEqual(rows["b"]["status"], C.DIFF)
+        self.assertEqual(rows["c"]["status"], C.SAME)
+        self.assertEqual(rows["u"]["status"], C.UNIQUE)
+        self.assertEqual(rows["u"]["only_idx"], 0)
+        self.assertFalse(rows["a"]["is_difference"])
+        self.assertTrue(rows["c"]["is_difference"])
+        stats = C.feature_stats(list(rows.values()), 3)
+        self.assertEqual(stats, {"total": 4, "match": 1, "diff": 1, "partial": 2})
+
+    def test_history(self):
+        rows = C.classify_history_tags({"a": "1", "b": "2", "n": "x"}, {"a": "1", "b": "3", "o": "y"})
+        self.assertEqual({r["key"]: r["status"] for r in rows},
+                         {"a": C.MATCH, "b": C.CHANGED, "n": C.ADDED, "o": C.REMOVED})
+        self.assertEqual(C.history_stats(rows)[C.CHANGED], 1)
+
+    def test_delimited(self):
+        txt = C.to_delimited(["k", "v"], [["a,b", None], ['q"x', "ż"]])
+        self.assertEqual(txt, 'k,v\n"a,b",\n"q""x",ż\n')
+        self.assertEqual(C.to_delimited(["k"], [["a"]], "\t"), "k\na\n")
+
+
+class HistoryClientTests(unittest.TestCase):
+    def test_url_validation(self):
+        self.assertTrue(H.history_url("way", 5).endswith("/way/5/history.json"))
+        with self.assertRaises(ValueError):
+            H.history_url("area", 1)
+
+    def test_parse_sorts_and_fills_tags(self):
+        body = json.dumps({"elements": [{"version": 2, "tags": {"a": "b"}}, {"version": 1}]})
+        v = H.parse_history(body)
+        self.assertEqual([x["version"] for x in v], [1, 2])
+        self.assertEqual(v[0]["tags"], {})
+
+    def test_version_label(self):
+        lbl = H.version_label({"version": 3, "timestamp": "2024-01-02T00:00:00Z",
+                               "user": "u", "changeset": 9, "visible": False})
+        self.assertEqual(lbl, "v3 · 2024-01-02 · by u · cs#9 (deleted)")
+
+
+if __name__ == "__main__":
+    unittest.main()
