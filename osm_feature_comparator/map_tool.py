@@ -10,15 +10,16 @@ from qgis.gui import QgsMapTool
 from qgis.PyQt.QtCore import Qt, pyqtSignal
 from qgis.PyQt.QtGui import QCursor
 
-from .overpass_client import clamp_radius, haversine_m, normalize_bbox
+from .overpass_client import haversine_m, normalize_bbox, osm_org_radius
 
-CLICK_TOLERANCE_PX = 8     # search radius in screen pixels (like osm.org Query Features)
+CLICK_TOLERANCE_PX = 8     # pixels used to measure the canvas ground resolution
 DRAG_THRESHOLD_PX = 4      # ignore releases after a drag
 BBOX_PADDING = 0.5         # pad the view extent by 50 % for relation outlines
 
 
 class OSMClickTool(QgsMapTool):
-    """Map tool that emits a WGS-84 click with a zoom-dependent search radius.
+    """Map tool that emits a WGS-84 click with the osm.org search radius
+    (10 · 1.5^(19 − zoom) m, zoom derived from the canvas resolution).
 
     ``clicked(dict)`` → {"lat", "lon", "radius", "bbox": (S, W, N, E) | None}
     """
@@ -57,7 +58,8 @@ class OSMClickTool(QgsMapTool):
             q = xform.transform(offset)
         except QgsCsException:
             return
-        radius = clamp_radius(haversine_m(p.y(), p.x(), q.y(), q.x()))
+        metres_per_px = haversine_m(p.y(), p.x(), q.y(), q.x()) / CLICK_TOLERANCE_PX
+        radius = osm_org_radius(p.y(), metres_per_px)
 
         bbox = None
         try:

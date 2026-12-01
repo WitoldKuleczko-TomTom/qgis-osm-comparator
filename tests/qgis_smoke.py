@@ -118,19 +118,25 @@ plugin.map_tool.clicked.disconnect(clicks.append)
 plugin.map_tool.clicked.connect(plugin._on_canvas_clicked)
 
 # ── Selector + preview with the fixture response ───────────────────────────
-features = sort_features(parse_response(load("overpass_click_skierniewice.json")))
-check(features[0]["type"] == "way", "way listed before admin boundaries")
-check(features[-1]["tags"].get("admin_level") == "2", "country boundary last")
+features = sort_features(parse_response(load("overpass_click_lodz_retkinia.json")))
+check(features[0]["type"] == "way" and features[0].get("_section") == "nearby", "nearby way listed first")
+check(features[-1]["tags"].get("boundary") == "timezone", "largest enclosing area (timezone) last")
 plugin._show_feature_selector(features, 1, 9.6)
 dlg = plugin._selector_dialog
 wait(50)
 check(dlg is not None and dlg.isVisible(), "selector shown non-modal")
 check(len(plugin._preview_rbs) == 1, "preview rubber band for first row")
-dlg.list_widget.setCurrentRow(3)
-check(len(plugin._preview_rbs) == 1, "preview replaced on row change")
+headers = [dlg.list_widget.item(i).text() for i in range(dlg.list_widget.count())
+           if dlg.list_widget.item(i).data(Qt.ItemDataRole.UserRole) == -1]
+check(len(headers) == 2 and headers[0].startswith("Nearby") and headers[1].startswith("Enclosing"),
+      f"selector has Nearby / Enclosing sections {headers}")
+rel = next(f for f in features if f["type"] == "relation")
+rel_row = next(i for i in range(dlg.list_widget.count())
+               if dlg.list_widget.item(i).data(Qt.ItemDataRole.UserRole) == features.index(rel))
+dlg.list_widget.setCurrentRow(rel_row)
+check(len(plugin._preview_rbs) == 1 and dlg.current_feature() is rel, "preview replaced on row change")
 
-# choose the relation at row 3 → persistent highlight + lazy outline request
-rel = features[3]
+# choose the relation → persistent highlight + lazy outline request
 plugin._last_bbox = (51.95, 20.10, 51.98, 20.16)
 dlg._accept_selection()
 check(plugin._selector_dialog is None and not plugin._preview_rbs, "selector closed, preview cleared")
@@ -166,13 +172,13 @@ check(tmp == [], "clear_rubber_bands empties list")
 # ── Comparison dialog ───────────────────────────────────────────────────────
 f2 = dict(features[0])
 f2["tags"] = dict(f2["tags"], name="<b>&test</b>")
-cd = ComparisonDialog([rel, f2, features[4]], parent=iface.win)
+cd = ComparisonDialog([rel, f2, features[3]], parent=iface.win)
 tt = cd.tag_table
 total = tt.table.rowCount()
 tt.diff_only.setChecked(True)
 shown_diff = len(tt.visible_rows())
 tt.diff_only.setChecked(False)
-tt.search.setText("admin_level")
+tt.search.setText("addr:street")
 shown_search = len(tt.visible_rows())
 tt.search.setText("")
 check(total > 0 and shown_diff <= total and shown_search >= 1, f"filters work ({total} / diff {shown_diff} / search {shown_search})")

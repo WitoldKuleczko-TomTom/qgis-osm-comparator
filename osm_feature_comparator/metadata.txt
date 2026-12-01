@@ -18,13 +18,15 @@ changelog=
       list opens immediately; Overpass (often 30-60 s on public servers) runs in parallel and
       adds enclosing areas / boundaries to the open list. Progress bar with Cancel; a new click
       replaces the running search.
+    - Results match osm.org Query Features: radius 10 * 1.5^(19 - zoom), "Nearby" and
+      "Enclosing" sections (enclosing sorted by size), uninteresting-tag filter, osm.org-style
+      labels (e.g. "Pharmacy Słoneczna", "Administrative Boundary (Level 10) Retkinia").
     - Overpass: retries overpass-api.de with back-off on "502 at capacity" before mirrors.
     - Network: QgsNetworkAccessManager instead of urllib + QThread (honours QGIS proxy,
       cancellable, no more crash / stale results after cancelling); automatic fallback to
       Overpass mirrors on HTTP 429/5xx/timeout.
     - Relations: real outline is now drawn (previous versions received no member geometry),
       clipped to the view and loaded only after selection; bounding box is shown meanwhile.
-    - Search radius depends on zoom (8 px, 2–50 m); results sorted most specific first.
     - Comparison / history tables: "Show differences only", text filter, Copy, Export CSV.
     - History: choose any two versions, changeset and osm.org links; "History" button per feature.
     - Fixes: highlights left on the canvas after Close / history; leaked dialogs; right-click

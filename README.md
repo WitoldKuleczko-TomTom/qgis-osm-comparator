@@ -12,10 +12,10 @@ Each click starts **two lookups in parallel**:
 - **Complete (background):** the **Overpass API**, the same query as osm.org "Query Features". Public servers often need 30–60 s. Its results (enclosing landuse, boundaries, …) are added to the already open list.
 
 A progress bar with **Cancel** is shown in the message bar, and a new click replaces the running search. The Overpass query uses two strategies:
-- `around:R` finds nearby tagged nodes, ways and relations by distance to their geometry, so a click mid-segment on a road works. **R follows the zoom**: 8 screen pixels, clamped to 2–50 m.
+- `around:R` finds nearby tagged nodes, ways and relations by distance to their geometry, so a click mid-segment on a road works. **R uses the osm.org formula** `10 × 1.5^(19 − zoom)` m (zoom derived from the canvas resolution, clamped to 1–100 m).
 - `is_in` + `pivot` finds enclosing areas: buildings, parks, landuse, administrative boundaries.
 
-Results are **sorted most specific first** (nodes → lines → small areas → large areas → admin boundaries by level). If there are several, a **non-blocking selection dialog** opens: the canvas stays interactive, each list item is **previewed live** on the canvas, and clicking the map again starts a new search.
+Results are shown like on osm.org, in two sections. **Nearby features** are listed as nodes, then ways, then relations. **Enclosing features** are sorted by size, smallest first (building → residential area → district → … → country). Labels follow osm.org, e.g. *Pharmacy Słoneczna*, *Administrative Boundary (Level 10) Retkinia*. Features with only "uninteresting" tags (`source`, `created_by`, …) are hidden. If there are several, a **non-blocking selection dialog** opens: the canvas stays interactive, each list item is **previewed live** on the canvas, and clicking the map again starts a new search.
 
 ### 🔦 Canvas highlighting
 Every selected feature is highlighted with a rubber band in the colour of its table column.

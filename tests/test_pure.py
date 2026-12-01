@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Unit tests for the QGIS-free modules. Run: python -m unittest discover tests"""
 import json
+import math
 import os
 import sys
 import unittest
@@ -20,10 +21,20 @@ class QueryTests(unittest.TestCase):
         self.assertIn("-0.0000200", q)
 
     def test_server_side_tag_filter_and_outputs(self):
-        q = O.build_query(52.1, 21.0, 7.5)
+        q = O.build_query(52.1, 21.0, 7.5, (52.0, 20.9, 52.2, 21.1))
         self.assertIn("(around:7.5,52.1000000,21.0000000)(if:count_tags()>0)", q)
         self.assertIn(".nw out tags geom;", q)
-        self.assertIn(".rel out tags bb;", q)
+        self.assertIn(".nr out tags bb;", q)
+        self.assertIn('make section name="enclosing";', q)
+        self.assertIn(".ew out ids geom(52.0000000,20.9000000,52.2000000,21.1000000);", q)
+        self.assertLess(q.index("make section"), q.index(".ew out tags bb;"))
+
+    def test_osm_org_radius(self):
+        # zoom 19 ↔ ~0.186 m/px at 51.75° → 10 m; zoom 18 → 15 m (osm.org formula)
+        mpp19 = 40075016.686 * math.cos(math.radians(51.75)) / (256 * 2 ** 19)
+        self.assertAlmostEqual(O.osm_org_radius(51.75, mpp19), 10.0, places=3)
+        self.assertAlmostEqual(O.osm_org_radius(51.75, mpp19 * 2), 15.0, places=3)
+        self.assertEqual(O.osm_org_radius(51.75, 1000), O.MAX_RADIUS_M)
 
     def test_relation_geometry_query_bbox(self):
         q = O.build_relation_geometry_query(123, (52.0, 20.0, 53.0, 21.0))
@@ -80,26 +91,51 @@ class AreaAndSortTests(unittest.TestCase):
         clipped[2] = None
         self.assertFalse(O.is_closed_way({"geometry": clipped}))
 
-    def test_sort_most_specific_first(self):
-        feats = [
-            {"type": "relation", "id": 1, "tags": {"boundary": "administrative", "admin_level": "2"},
-             "bounds": {"minlat": 0, "minlon": 0, "maxlat": 10, "maxlon": 10}},
-            {"type": "way", "id": 2, "tags": {"landuse": "forest"}, "geometry": self._sq(0.5)},
-            {"type": "way", "id": 3, "tags": {"building": "yes"}, "geometry": self._sq(0.001)},
-            {"type": "relation", "id": 4, "tags": {"boundary": "administrative", "admin_level": "8"},
-             "bounds": {"minlat": 0, "minlon": 0, "maxlat": 1, "maxlon": 1}},
-            {"type": "way", "id": 5, "tags": {"highway": "residential"},
-             "geometry": [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 0.001}]},
-            {"type": "node", "id": 6, "tags": {"shop": "bakery"}, "lat": 0, "lon": 0},
-        ]
-        self.assertEqual([f["id"] for f in O.sort_features(feats)], [6, 5, 3, 2, 4, 1])
+    def _lodz(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "fixtures", "overpass_click_lodz_retkinia.json")
+        with open(path, "rb") as fh:
+            return O.parse_response(fh.read())
+
+    def test_sections_like_osm_org(self):
+        """51.74703732, 19.41271528 — order compared with osm.org Query Features."""
+        nearby, enclosing = O.group_features(self._lodz())
+        self.assertEqual([f["id"] for f in nearby], [265827162, 371003345, 372818072])
+        names = [O.feature_name(f) for f in enclosing]
+        self.assertEqual(names[:4], ["Blok 51A", 'Spółdzielnia Mieszkaniowa "Zagrodniki"',
+                                     "Retkinia", "Karolew-Retkinia Wschód"])
+        levels = [f["tags"].get("admin_level") for f in enclosing
+                  if f["tags"].get("boundary") == "administrative"]
+        self.assertEqual(levels[:6], ["10", "11", "9", "8", "6", "7"])  # by size, as osm.org
+        self.assertTrue(all("section" != f["type"] for f in nearby + enclosing))
+
+    def test_sort_features_flat_is_unique(self):
+        flat = O.sort_features(self._lodz())
+        keys = [O.feature_key(f) for f in flat]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(flat[0]["type"], "way")
+        self.assertEqual(flat[-1]["tags"].get("boundary"), "timezone")
+
+    def test_uninteresting_only(self):
+        body = json.dumps({"elements": [
+            {"type": "way", "id": 1, "tags": {"source": "bing"}},
+            {"type": "way", "id": 2, "tags": {"source": "bing", "barrier": "fence"}},
+        ]})
+        self.assertEqual([f["id"] for f in O.parse_response(body)], [2])
 
     def test_display_name(self):
-        self.assertEqual(
-            O.get_feature_display_name({"type": "way", "id": 7, "tags": {"highway": "primary"}}),
-            "Way #7 — primary",
-        )
-        self.assertEqual(O.get_feature_display_name({"type": "node", "id": 1}), "Node #1")
+        f = lambda tags, t="way", i=7: O.get_feature_display_name({"type": t, "id": i, "tags": tags})
+        self.assertEqual(f({"amenity": "pharmacy", "name": "Słoneczna"}, "node", 1),
+                         "Pharmacy Słoneczna (node 1)")
+        self.assertEqual(f({"building": "apartments", "addr:housename": "Blok 51A"}),
+                         "Apartments Blok 51A (way 7)")
+        self.assertEqual(f({"highway": "footway"}), "Footpath #7 (way)")
+        self.assertEqual(f({"boundary": "administrative", "admin_level": "10", "name": "Retkinia"},
+                           "relation", 5),
+                         "Administrative Boundary (Level 10) Retkinia (relation 5)")
+        self.assertEqual(f({"addr:housenumber": "12", "addr:street": "Aleja X"}),
+                         "Way 12 Aleja X (way 7)")
+        self.assertEqual(O.get_feature_display_name({"type": "node", "id": 1}), "Node #1 (node)")
 
 
 class CompareTests(unittest.TestCase):

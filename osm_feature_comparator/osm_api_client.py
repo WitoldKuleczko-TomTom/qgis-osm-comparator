@@ -22,7 +22,7 @@ plugin does not care where a feature came from.
 import json
 import math
 
-from .overpass_client import is_area
+from .overpass_client import ENCLOSING, NEARBY, is_area, is_interesting
 
 OSM_API_MAP_URL = "https://api.openstreetmap.org/api/0.6/map.json"
 
@@ -119,9 +119,9 @@ def parse_map(payload, lat, lon, radius_m):
     way_geom, way_xy = {}, {}
 
     for n in nodes.values():
-        if n.get("tags") and math.hypot(*proj.xy(n["lat"], n["lon"])) <= radius_m:
+        if is_interesting(n) and math.hypot(*proj.xy(n["lat"], n["lon"])) <= radius_m:
             result.append({"type": "node", "id": n["id"], "lat": n["lat"],
-                           "lon": n["lon"], "tags": n["tags"]})
+                           "lon": n["lon"], "tags": n["tags"], "_section": NEARBY})
             hit_nodes.add(n["id"])
 
     enclosing_ways = set()
@@ -135,27 +135,33 @@ def parse_map(payload, lat, lon, radius_m):
         closed = refs[0] == refs[-1] and len(refs) >= 4
         if closed and contains_origin(xy[:-1]):
             enclosing_ways.add(w["id"])
-        if not w.get("tags"):
+        if not is_interesting(w):
             continue
         near = polyline_distance(xy) <= radius_m
         inside = w["id"] in enclosing_ways and is_area(w["tags"], True)
         if near or inside:
             result.append({"type": "way", "id": w["id"], "tags": w["tags"],
-                           "geometry": geom, "bounds": _bounds(geom)})
+                           "geometry": geom, "bounds": _bounds(geom),
+                           "_section": NEARBY if near else ENCLOSING,
+                           "_enclosing": near and inside})
             hit_ways.add(w["id"])
 
     for r in relations:
-        if not r.get("tags"):
+        if not is_interesting(r):
             continue
         members = r.get("members") or []
-        hit = any(
+        near = any(
             (m.get("type") == "node" and m.get("ref") in hit_nodes)
-            or (m.get("type") == "way" and m.get("ref") in hit_ways)
-            or (m.get("type") == "way" and m.get("ref") in enclosing_ways
-                and m.get("role") in ("outer", ""))
+            or (m.get("type") == "way" and m.get("ref") in hit_ways
+                and m.get("ref") not in enclosing_ways)
             for m in members
         )
-        if not hit:
+        inside = any(
+            m.get("type") == "way" and m.get("ref") in enclosing_ways
+            and m.get("role") in ("outer", "")
+            for m in members
+        )
+        if not (near or inside):
             continue
         out_members = []
         for m in members:
@@ -164,5 +170,7 @@ def parse_map(payload, lat, lon, radius_m):
                 mm["geometry"] = way_geom[m["ref"]]
             out_members.append(mm)
         result.append({"type": "relation", "id": r["id"], "tags": r["tags"],
-                       "members": out_members, "_partial_members": True})
+                       "members": out_members, "_partial_members": True,
+                       "_section": NEARBY if near else ENCLOSING,
+                       "_enclosing": near and inside})
     return result

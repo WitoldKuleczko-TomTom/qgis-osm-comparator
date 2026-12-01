@@ -7,7 +7,7 @@ from qgis.PyQt.QtWidgets import (
     QDialog, QDialogButtonBox, QLabel, QListWidget, QListWidgetItem, QVBoxLayout,
 )
 
-from .overpass_client import feature_key, get_feature_display_name
+from .overpass_client import feature_key, get_feature_display_name, group_features
 from .ui_common import esc
 
 
@@ -77,41 +77,65 @@ class FeatureSelectorDialog(QDialog):
     # ── Content ──────────────────────────────────────────────────────────────
 
     def set_features(self, features, loading=None, status=""):
-        """Replace the list, keeping the currently highlighted feature selected."""
+        """Replace the list (osm.org layout: "Nearby" then "Enclosing" sections),
+        keeping the currently highlighted feature selected."""
         if loading is not None:
             self._loading = loading
         self._status_extra = status
         current = self.current_feature()
         keep = feature_key(current) if current else None
 
+        nearby, enclosing = group_features(features)
         self.features = list(features)
+        index = {id(f): i for i, f in enumerate(self.features)}
         lw = self.list_widget
         lw.blockSignals(True)
         lw.clear()
-        row = 0
-        for i, feature in enumerate(self.features):
-            item = QListWidgetItem(get_feature_display_name(feature))
-            item.setData(Qt.ItemDataRole.UserRole, i)
-            tags = feature.get("tags", {})
-            lines = [f"{esc(k)}: {esc(v)}" for k, v in list(tags.items())[:10]]
-            if len(tags) > 10:
-                lines.append(f"… (+{len(tags) - 10} more)")
-            item.setToolTip("<br>".join(lines))
-            lw.addItem(item)
-            if keep is not None and feature_key(feature) == keep:
-                row = i
+        keep_row, first_row = None, None
+        header_font = QFont()
+        header_font.setBold(True)
+        header_font.setPointSize(11)
+        for title, group in (("Nearby features", nearby), ("Enclosing features", enclosing)):
+            header = QListWidgetItem(f"{title} ({len(group)})")
+            header.setFont(header_font)
+            header.setFlags(Qt.ItemFlag.NoItemFlags)
+            header.setData(Qt.ItemDataRole.UserRole, -1)
+            lw.addItem(header)
+            if not group:
+                empty = QListWidgetItem(
+                    "    searching…" if self._loading and title.startswith("Enclosing")
+                    else "    nothing found"
+                )
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                empty.setData(Qt.ItemDataRole.UserRole, -1)
+                lw.addItem(empty)
+            for feature in group:
+                item = QListWidgetItem("    " + get_feature_display_name(feature))
+                item.setData(Qt.ItemDataRole.UserRole, index[id(feature)])
+                tags = feature.get("tags", {})
+                lines = [f"{esc(k)}: {esc(v)}" for k, v in list(tags.items())[:10]]
+                if len(tags) > 10:
+                    lines.append(f"… (+{len(tags) - 10} more)")
+                item.setToolTip("<br>".join(lines))
+                lw.addItem(item)
+                row = lw.count() - 1
+                if first_row is None:
+                    first_row = row
+                if keep_row is None and keep is not None and feature_key(feature) == keep:
+                    keep_row = row
         lw.blockSignals(False)
 
-        radius_txt = f" within {self._radius_m:.0f} m" if self._radius_m else ""
+        radius_txt = f" within {self._radius_m:.1f} m" if self._radius_m else ""
         self.info_label.setText(
             f"Found <b>{len(self.features)}</b> features{radius_txt} for "
-            f"<b>Feature {self._click_number}</b> (most specific first).<br>"
+            f"<b>Feature {self._click_number}</b>.<br>"
             "Select one (double-click or OK). Clicking the map again starts a new search."
         )
-        if self.features:
+        row = keep_row if keep_row is not None else first_row
+        if row is not None:
             lw.setCurrentRow(row)
             # re-emit: the feature object may have been replaced by a richer one
-            self.preview_changed.emit(self.features[row])
+            self.preview_changed.emit(self.current_feature())
         self._update_status()
 
     def current_feature(self):
@@ -119,7 +143,7 @@ class FeatureSelectorDialog(QDialog):
         if item is None:
             return None
         idx = item.data(Qt.ItemDataRole.UserRole)
-        return self.features[idx] if 0 <= idx < len(self.features) else None
+        return self.features[idx] if idx is not None and 0 <= idx < len(self.features) else None
 
     def _update_status(self):
         if self._loading:
@@ -139,8 +163,8 @@ class FeatureSelectorDialog(QDialog):
         # signals are connected after construction → send the first preview now
         self.preview_changed.emit(self.current_feature())
 
-    def _on_row_changed(self, row):
-        self.preview_changed.emit(self.features[row] if 0 <= row < len(self.features) else None)
+    def _on_row_changed(self, _row):
+        self.preview_changed.emit(self.current_feature())
 
     def _accept_selection(self, *_):
         feature = self.current_feature()

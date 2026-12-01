@@ -68,7 +68,14 @@ class _ClickSearch:
             if old is None:
                 self.found[k] = f
             else:  # keep keys from both (e.g. OSM API members + Overpass bounds)
-                self.found[k] = {**old, **f} if prefer_new else {**f, **old}
+                merged = {**old, **f} if prefer_new else {**f, **old}
+                secs = {old.get("_section"), f.get("_section")}
+                if "nearby" in secs:
+                    merged["_section"] = "nearby"
+                    merged["_enclosing"] = (
+                        "enclosing" in secs or old.get("_enclosing") or f.get("_enclosing")
+                    )
+                self.found[k] = merged
 
     def cancel(self):
         for req in (self.fast, self.slow):
@@ -215,7 +222,9 @@ class OSMFeatureComparator:
             f"({click['lat']:.5f}, {click['lon']:.5f}, radius {click['radius']:.0f} m)…"
         )
         self._start_fast(search)
-        req = _overpass_request(build_query(click["lat"], click["lon"], click["radius"]))
+        req = _overpass_request(
+            build_query(click["lat"], click["lon"], click["radius"], click.get("bbox"))
+        )
         req.succeeded.connect(lambda body: self._on_slow_loaded(search, body))
         req.failed.connect(lambda msg: self._on_slow_failed(search, msg))
         search.slow = req.start()
