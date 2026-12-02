@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pyo
+.qgis2/
+build/
+*.zip
+# legacy per-version copies kept only locally
+osm_feature_comparator_v*/
