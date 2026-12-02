@@ -4,7 +4,7 @@ qgisMinimumVersion=3.22
 qgisMaximumVersion=4.99
 supportsQt6=True
 description=Compare tags of multiple OpenStreetMap features side-by-side and compare versions of an element
-version=0.7.0
+version=1.0
 author=Witold Kuleczko
 email=
 about=Click OpenStreetMap features on the QGIS canvas (Overpass API) to compare their tags
@@ -13,7 +13,7 @@ about=Click OpenStreetMap features on the QGIS canvas (Overpass API) to compare 
     (OSM REST API). Selected features are highlighted on the canvas.
     Requires internet access; uses the QGIS network/proxy settings.
 changelog=
-    0.7.0
+    1.0 (first stable release)
     - Fast click: nearby features come from the OSM API /map call (~0.3 s) and the selection
       list opens immediately; Overpass (often 30-60 s on public servers) runs in parallel and
       adds enclosing areas / boundaries to the open list. Progress bar with Cancel; a new click

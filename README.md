@@ -114,7 +114,7 @@ Release: bump `version=` and `changelog=` in `metadata.txt`, commit, tag `vX.Y.Z
 
 | Version | Highlights |
 |---|---|
-| **0.7.0** | Selection list in ~0.3 s (OSM API) with Overpass in the background; QGIS network stack and mirror fallback; real relation outlines; zoom-dependent radius; filter/copy/CSV; any-two-versions history; QGIS 4 / Qt6; many fixes (see `metadata.txt` changelog) |
+| **1.0** | Selection list in ~0.3 s (OSM API) with Overpass in the background; QGIS network stack and mirror fallback; real relation outlines; zoom-dependent radius; filter/copy/CSV; any-two-versions history; QGIS 4 / Qt6; many fixes (see `metadata.txt` changelog) |
 | 0.6.1.2 | Bounding-box fallback for relations; non-blocking selector |
 | 0.6.1.1 | Live preview in the selector dialog |
 | 0.6.1 | Canvas highlights (`QgsRubberBand`) |
